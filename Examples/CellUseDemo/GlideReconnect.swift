@@ -78,9 +78,7 @@ enum GlideReconnectError: Error {
             if requested && readyToStream { continue }
             try await Task.sleep(for:.milliseconds(40))
         }
-        if !hasExternalRoute {
-            diagnose?("R1 结束时未检测到本地隧道路由。")
-        } else if !requested {
+        if !requested {
             if !discoveryActive {
                 diagnose?("D0 结束时设备发现未运行。")
             } else if !observedReachable {

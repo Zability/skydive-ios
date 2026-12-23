@@ -270,7 +270,9 @@ struct PhoneSetup: View {
         }
         var detail = "连接未完成，请重试。"
         do {
-            try await model.waitForPhone(selected, diagnose: { detail = $0 })
+            try await model.waitForPhone(selected, diagnose: { reason in
+                detail = model.hasExternalRoute ? reason : "R1 结束时未检测到本地隧道路由。"
+            })
             returning = true
             stage = .ready
             return
