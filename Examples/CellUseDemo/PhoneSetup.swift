@@ -281,6 +281,10 @@ struct PhoneSetup: View {
         }
         if model.hasSession || model.connecting { await model.stop() }
         guard !Task.isCancelled else { return }
+        if detail.hasPrefix("D1") {
+            let phase = UserDefaults.standard.string(forKey: "skydive.v4.phase") ?? "H9"
+            detail = "V4 D1 / " + phase + "：未发现可达设备。"
+        }
         explain(detail,settings:true)
     }
 
