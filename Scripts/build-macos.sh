@@ -13,6 +13,86 @@ done
 xcodebuild -version | grep -E '^Xcode 27(\.|$)' >/dev/null || { echo 'Select Xcode 27 with xcode-select.' >&2; exit 1; }
 python3 Scripts/test-bootstrap.py
 python3 Scripts/bootstrap.py
+# V3: use a short-lived in-memory candidate, never a cached verification result.
+(
+  cd .build/devicehub
+  patchfile="$(mktemp)"
+  trap 'rm -f "$patchfile"' EXIT
+  cat > "$patchfile" <<'SKYDIVE_PATCH'
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemotePairingBonjourTransport.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemotePairingBonjourTransport.swift
+@@ -25,6 +25,7 @@
+                 [RemotePairingAvailability],
+                 Error
+             >.Continuation
++        var usedWarmHint = false
+         var didStart = false
+         var knownDevices: [KnownRemotePairingDevice]
+         var matchesByServiceName: [String: DeviceID] = [:]
+@@ -53,6 +54,25 @@
+     private let browser: BonjourBrowserClient
+     var activeCandidateDeviceID: DeviceID?
+     var activeCandidateServiceKey: String?
++    #if os(iOS)
++    var warmHint: (id: DeviceID, key: String, service: ValidatedRemotePairingService, time: ContinuousClock.Instant)?
++    private func retryWarmHint(_ token: UUID) {
++        guard var state = browsingState, state.token == token, state.didStart,
++              state.knownDevices.count == 1, state.servicesByName.isEmpty,
++              state.nextCandidateRevision == 0, let hint = warmHint else { return }
++        warmHint = nil
++        guard hint.time.duration(to: ContinuousClock.now) < .seconds(600),
++              !claimedDeviceIDs.contains(hint.id),
++              (try? KnownDeviceResolver.resolve(hint.service, among: state.knownDevices)) == hint.id else { return }
++        state.usedWarmHint = true
++        state.nextCandidateRevision += 1
++        state.revisionsByServiceName[hint.key] = state.nextCandidateRevision
++        state.servicesByName[hint.key] = hint.service
++        enqueueCandidateVerification(hint.key, state: &state)
++        browsingState = state
++        startCandidateVerificationIfNeeded(token: token)
++    }
++    #endif
+     var browsingState: BrowsingState?
+     var candidateVerificationTask: Task<Void, Never>?
+     var candidateVerificationToken: UUID?
+@@ -414,6 +434,14 @@
+         for event in pendingEvents {
+             await receiveBrowserEvent(event, token: token)
+         }
++        #if os(iOS)
++        if warmHint != nil {
++            Task { [weak self] in
++                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
++                await self?.retryWarmHint(token)
++            }
++        }
++        #endif
+     }
+ 
+     private func receiveBrowserEvent(
+--- a/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemotePairingBonjourTransport+CandidateVerification.swift
++++ b/Packages/DeviceHubKit/Sources/DeviceHubTransport/RemotePairingBonjourTransport+CandidateVerification.swift
+@@ -168,6 +168,12 @@
+         activeCandidateServiceKey = nil
+         if let verifiedDeviceID {
+             state.rejectedServiceNames.remove(job.serviceKey)
++            #if os(iOS)
++            // Cache a hint only after the existing verifier succeeds.
++            if !state.usedWarmHint {
++                warmHint = (verifiedDeviceID, job.serviceKey, job.service, ContinuousClock.now)
++            }
++            #endif
+             state.matchesByServiceName[job.serviceKey] = verifiedDeviceID
+             browsingState = state
+             yieldAvailability(state)
+SKYDIVE_PATCH
+  if git apply --check "$patchfile" 2>/dev/null; then
+    git apply "$patchfile"
+  else
+    git apply --reverse --check "$patchfile"
+  fi
+  echo 'Skydive V3 warm discovery patch ready'
+)
 export RUSTUP_TOOLCHAIN=1.95.0
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 rustup target add --toolchain "$RUSTUP_TOOLCHAIN" aarch64-apple-ios aarch64-apple-ios-sim
