@@ -268,8 +268,9 @@ struct PhoneSetup: View {
         while model.backgrounded {
             do { try await Task.sleep(for:.milliseconds(200)) } catch { return }
         }
+        var detail = "连接未完成，请重试。"
         do {
-            try await model.waitForPhone(selected)
+            try await model.waitForPhone(selected, diagnose: { detail = $0 })
             returning = true
             stage = .ready
             return
@@ -278,7 +279,7 @@ struct PhoneSetup: View {
         }
         if model.hasSession || model.connecting { await model.stop() }
         guard !Task.isCancelled else { return }
-        explain("Skydive couldn’t reach this iPhone. Keep Wi-Fi on, unlock your phone and check Local Network in Skydive’s settings.",settings:true)
+        explain(detail,settings:true)
     }
 
     private func fail(_ text:String,settings:Bool = false,pair:Bool = false) {

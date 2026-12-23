@@ -55,15 +55,19 @@ enum GlideReconnectError: Error {
         }
     }
 
-    func waitForPhone(_ selected: DeviceSummary) async throws {
+    func waitForPhone(_ selected: DeviceSummary, diagnose: ((String) -> Void)? = nil) async throws {
         let deadline = ContinuousClock.now.advanced(by:.seconds(25))
         var requested = false
+        var observedReachable = false
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             if requested && readyToStream {
                 UserDefaults.standard.set(selected.id.rawValue,forKey:"glide.lastPhone")
                 UserDefaults.standard.set(true,forKey:"glide.connectedOnce")
                 return
+            }
+            if devices.contains(where: { $0.id == selected.id && $0.reachability == .reachable }) {
+                observedReachable = true
             }
             if !requested, !backgrounded, canStart, discoveryActive,
                let target = devices.first(where:{ $0.id == selected.id && $0.reachability == .reachable }) {
@@ -73,6 +77,23 @@ enum GlideReconnectError: Error {
             if requested && !connecting && !hasSession { break }
             if requested && readyToStream { continue }
             try await Task.sleep(for:.milliseconds(40))
+        }
+        if !hasExternalRoute {
+            diagnose?("R1 结束时未检测到本地隧道路由。")
+        } else if !requested {
+            if !discoveryActive {
+                diagnose?("D0 结束时设备发现未运行。")
+            } else if !observedReachable {
+                diagnose?("D1 等待期间未发现可达的已配对设备。")
+            } else {
+                diagnose?("D2 曾发现设备可达，但未发起连接。")
+            }
+        } else if !hasSession {
+            diagnose?("C1 已请求连接，结束时没有活动会话。")
+        } else if let frame = latestFrame, frame.metadata.orientation != .portrait {
+            diagnose?("V1 请竖直握持手机后重试。")
+        } else {
+            diagnose?("V2 会话已建立，屏幕或控制尚未就绪。")
         }
         if hasSession, let frame = latestFrame, frame.metadata.orientation != .portrait {
             throw GlideReconnectError.portrait
